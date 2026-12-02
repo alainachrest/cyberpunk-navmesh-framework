@@ -74,7 +74,7 @@ The 40-byte record is stock Detour's with `userId` widened to u64:
 | Offset | Field | Type | Seen in shipped tiles |
 |---|---|---|---|
 | 0 | `pos[6]` | f32 | start, end (Detour order: x, height, y) |
-| 24 | `rad` | f32 | 1.0 on all but 4 links |
+| 24 | `rad` | f32 | almost always 1.0 |
 | 28 | `poly` | u16 | the link's own off-mesh polygon (`offMeshBase + i`) |
 | 30 | `flags` | u8 | 1 = `DT_OFFMESH_CON_BIDIR`, 0 = one way (always equals the sector's `directions[i]`) |
 | 31 | `side` | u8 | 0xFF = end inside the tile, otherwise 0..7 = neighbour side |
@@ -86,8 +86,8 @@ The 40-byte record is stock Detour's with `userId` widened to u64:
 `ids` (u64), `tagIntervals` (2 x u16 per link), plus two arrays that aren't in Detour:
 
 - `globalNodeIDs` (`worldGlobalNodeID`): `globalNodeIDs[i].hash == ids[i]`, and the
-  tile record's `userId` is the same value. This held for every one of the 32,615
-  Human off-mesh links in the base game + EP1 navigation sectors.
+  tile record's `userId` is the same value. This held for every one of the 118,082
+  Human off-mesh links in the game's navigation sectors (see [Corpus](#corpus)).
 - `userData` (`handle:worldOffMeshUserData`), pointing to exports in the same sector:
   - `worldOffMeshUserData`: no properties.
   - `worldOffMeshSmartObjectUserData`: `nodeTransform` (WorldTransform of the owning
@@ -101,12 +101,12 @@ the kind of link (Human tiles, all shipped sectors):
 
 | Off-mesh poly area | Poly flag bits | userData | Links |
 |---|---|---|---|
-| 12 | none (3 plain links: 0+1) | SmartObject, type `Jump` (vaults etc.; 3 plain) | 20,448 |
-| 3 | 0+1 (188 links: none) | plain | 5,772 |
-| 10 | 0+1 | plain | 5,138 |
-| 11 | none (1 link: 0+1) | SmartObject, type `Ladder` (2 plain) | 1,024 |
-| 14 | 1 | SmartObject, type `Elevator` (2 plain) | 115 |
-| 16, 17 | none or 0+1 | plain | 118 |
+| 12 | none (148 links: 0+1) | SmartObject, type `Jump` (vaults etc.; 139 plain) | 88,280 |
+| 10 | 0+1 (97 links: none) | plain | 14,994 |
+| 3 | 0+1 (927 links: none) | plain | 9,895 |
+| 11 | none (1 link: 0+1) | SmartObject, type `Ladder` (2 plain) | 2,720 |
+| 16, 17 | 0+1 or none | plain | 1,412 |
+| 14 | 1 | SmartObject, type `Elevator` (2 plain) | 781 |
 
 Smart-object jumps and ladders carry no flag bits, so a stock `dtQueryFilter`
 (`(flags & includeFlags) != 0`) would never pass them; the game presumably uses its
@@ -121,13 +121,25 @@ polygons in shipped Human tiles:
 
 | Type | Areas (flag bits) | Polys |
 |---|---|---|
-| 0 (ground) | 1, 3, 4, 5, 15 (bits 0+1); 16 (bit 2 only) | 9,358,987 |
-| 1 (off-mesh) | see above; always 2 verts | 32,615 |
-| 2 (**not in stock Detour**) | 1, 3, 4, 5, 15 (bits 0+1); 16 (bit 2 only) | 521,142 |
+| 0 (ground) | 1, 3, 4, 5, 15 (bits 0+1); 2 (bit 1 only); 16 (bit 2 only) | 13,224,868 |
+| 1 (off-mesh) | see above; always 2 verts | 118,082 |
+| 2 (**not in stock Detour**) | 1, 3, 4, 5, 15 (bits 0+1); 2 (bit 1 only); 16 (bit 2 only) | 911,123 |
 
-Area 16 is the only ground area without bits 0 and 1, and the only one with bit 2.
+Areas 2 and 16 are the only ground areas without bits 0+1. Type 2 shows up mostly on
+area 4 and its neighbours in continuous strips along some roads, and touches walls far
+less often than type 0 (21% of polys vs 60%, in a sample of the base-game copies). What it means to the AI is open.
 
 Every shipped tile header has `version` 8, `layer` 0 and `userId` 0.
+
+### Corpus
+
+The counts above cover every Human tile in every navigation sector listed by the live
+`base\worlds\03_night_city\_compiled\default\blocks\all.streamingblock` (patch 2.x):
+3,846 sectors, 211,342 tiles. The live block comes from `ep1_1_nightcity.archive`, and
+it overrides the copy in `basegame_3_nightcity.archive`. The EP1 copy lists 44 more
+navigation sectors and 9 fewer. EP1 also ships its own copy of 3,802 of the
+navigation sectors themselves, so read from the EP1 archives first. The base copies
+have quite different counts.
 
 ### Worked example: resource `navigation_5_-44_0`, tile 0
 
@@ -153,7 +165,7 @@ Every shipped tile header has `version` 8, `layer` 0 and `userId` 0.
 2. ~~What `version` (`uk1`) and `userId` (`uk3`) are in shipped tiles.~~ Always 8 and 0.
 3. `flags` and `areaAndtype` meanings: values seen are listed above (off-mesh areas
    follow the link type: 11 Ladder, 12 Jump, 14 Elevator). Still open: what ground
-   areas 1/3/4/5/15/16, flag bits 0-2 and poly type 2 mean to the AI.
+   areas 1/2/3/4/5/15/16, flag bits 0-2 and poly type 2 mean to the AI.
 4. Whether the game loads an extra navigation sector + resource added by ArchiveXL,
    and whether tiles must line up with neighbours (portals) or can stand alone.
 5. The second agent size resource (`_1`) per node.
