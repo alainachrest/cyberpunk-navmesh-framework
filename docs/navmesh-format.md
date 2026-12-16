@@ -88,6 +88,12 @@ The 40-byte record is stock Detour's with `userId` widened to u64:
 - `globalNodeIDs` (`worldGlobalNodeID`): `globalNodeIDs[i].hash == ids[i]`, and the
   tile record's `userId` is the same value. This held for every one of the 118,082
   Human off-mesh links in the game's navigation sectors (see [Corpus](#corpus)).
+- A link's params are always listed in the `tilesData` row of the tile holding its
+  record (the record sits in the tile containing the link's start). Links near a tile
+  edge are **also listed in the rows of the neighbouring tiles** they can connect into:
+  277 of 1,198 Human links in 18 sectors around Clouds, Japantown, had 1-3 such copies.
+  A per-tile match therefore finds every link's params in its own tile, and reports the
+  copies as params "matching no link" in the neighbours; they are expected.
 - `userData` (`handle:worldOffMeshUserData`), pointing to exports in the same sector:
   - `worldOffMeshUserData`: no properties.
   - `worldOffMeshSmartObjectUserData`: `nodeTransform` (WorldTransform of the owning
@@ -148,6 +154,67 @@ have quite different counts.
 - BV nodes `i`: -3 (root, escape 3), 1, 0; 4 slots reserved (2 per face, Detour's default).
 - BV root bounds dequantised: bmin (0, 150, 0), bmax (324, 279, 324) in 0.1 m cells.
 
+## At runtime (observed in game)
+
+Read from the running game's memory (read-only, `tools/read_links.py` in cp77-navmesh),
+standing in Clouds, Japantown, with tiles (-21, 23) and (-22, 26) loaded. Two layers:
+stock Detour, and a CDPR hash map on top of it.
+
+### Detour: stock, links built at load
+
+On disk every poly's `firstLink` is 0 and the links area (`maxLinkCount` x 16 bytes) is
+all zero. At load the tile's data blob is used in place and Detour fills both:
+
+- `dtLink` is 16 bytes: `ref` u64, `next` u32, `edge` u8, `side` u8, `bmin` u8, `bmax` u8.
+  Each poly's links are a singly linked list (`firstLink` -> `next` -> ... ->
+  0xFFFFFFFF), newest first.
+- Poly refs are 64-bit: salt 16 bits | tile slot 28 bits | poly 20 bits
+  (e.g. `0x1_00000d0_008fd`: salt 1, slot 208, poly 2301).
+- `dtMeshTile` has the stock layout (104 bytes) in one contiguous `m_tiles` array:
+
+| Offset | Field | Seen |
+|---|---|---|
+| 0 | `salt` u32 | 1 |
+| 4 | `linksFreeList` u32 | e.g. 4612 |
+| 8 | `header*` | blob + 0 |
+| 16 | `polys*` | blob + 100 + 12 * vertCount |
+| 24 | `verts*` | blob + 100 |
+| 32 | `links*` | after the polys |
+| 40-64 | `detailMeshes*`, `detailVerts*`, `detailTris*`, `bvTree*` | inside the blob |
+| 72 | `offMeshCons*` | inside the blob |
+| 80 | `data*` | blob + 0 |
+| 88 | `dataSize` i32, `flags` i32 | 300,680, 0 |
+| 96 | `next*` | null (no `m_posLookup` collision) |
+
+- `m_posLookup` (the tile hash buckets) holds a pointer to each tile struct.
+- **Off-mesh polys get two links:** edge 0 to the ground poly at the link's start
+  (`side` 0xFF), edge 1 to the ground poly at its end. When the end lies in a neighbour
+  tile, edge 1 points at that tile's slot, with `side` = the neighbour's side 0..7
+  (`connectExtOffMeshLinks`). For example, tile (-21, 23) poly 2302 (plain, bidirectional, z 321):
+  `link 4580 -> slot 183 poly 685 edge 1 side 6` and `link 4470 -> slot 208 poly 283 edge 0`.
+- A link whose ends snap to no poly within its radius gets no links: the ladder
+  15544939401750736563 (tile (-21, 23) poly 2301, start z 313.4, end in tile (-22, 23))
+  had none while (-22, 23) was not scanned. Not yet checked from that tile's side.
+
+### CDPR: a hash map from link id to poly
+
+The engine keeps a RED4 `HashMap` keyed by the off-mesh **link id**, the same u64 as
+`userId`, `ids[i]` and `globalNodeIDs[i].hash`, so it is a world node id. It maps the
+node to its runtime off-mesh poly in O(1). Node entries are 48 bytes, stored densely in
+off-mesh poly order (polys 2300, 2301, 2302 side by side), with a separate bucket table:
+
+| Offset | Field | Seen |
+|---|---|---|
+| 0 | `next` u32 | 0xFFFFFFFF (no collision) |
+| 4 | `hashedKey` u32 | **FNV-1a 32 over the id's 8 little-endian bytes** |
+| 8 | key u64 | link id |
+| 16 | u64 | the off-mesh poly's runtime ref (salt / slot / poly) |
+| 24 | u64 | link id again |
+| 32 | pointer | not identified |
+| 40 | pointer | not identified |
+
+Every link checked was registered, including the ladder with no Detour links.
+
 ## What this means for custom navmesh
 
 - Recast (Detour's builder) can generate these tiles from geometry with the game's
@@ -155,6 +222,13 @@ have quite different counts.
   64-bit refs. Then patch the off-mesh record to 40 bytes.
 - WolvenKit 9.1.0 has a **reader** for these buffers but no writer registered, so a
   tool would write the tile bytes itself and wrap them in a `.navmesh` resource.
+- Write `firstLink` = 0 and an all-zero links area sized by `maxLinkCount`: the game
+  builds the links at load, as stock Detour does.
+- An off-mesh link's ends must each land on a poly within its radius, or it gets no
+  links. List links near a tile edge in the neighbouring tiles' `offMeshConnections`
+  too, as shipped tiles do.
+- Give each link a unique world node id: the engine registers links by that id.
+  Whether a link with an unknown id still works is untested.
 
 ## Open questions
 
@@ -166,6 +240,13 @@ have quite different counts.
 3. `flags` and `areaAndtype` meanings: values seen are listed above (off-mesh areas
    follow the link type: 11 Ladder, 12 Jump, 14 Elevator). Still open: what ground
    areas 1/2/3/4/5/15/16, flag bits 0-2 and poly type 2 mean to the AI.
-4. Whether the game loads an extra navigation sector + resource added by ArchiveXL,
-   and whether tiles must line up with neighbours (portals) or can stand alone.
+4. ~~Whether the game loads an extra navigation sector + resource added by ArchiveXL.~~
+   It does, on Detour layer 1 (README, results of 2 Nov 2026, tested in an isolated
+   area). Still open: a mod tile over the game's tiles, joined to them by off-mesh links
+   (a link end on a layer-0 poly, linked through side 0xFF).
 5. The second agent size resource (`_1`) per node.
+6. What the two pointers in the link-id hash map entries point at (smart object or
+   user data are the guesses), and where the map's bucket table lives.
+7. The query filters (`dtQueryFilter`: `areaCost[64]`, `includeFlags`, `excludeFlags`)
+   the game passes to path searches: they would say directly what areas and flag bits
+   mean to each kind of agent.
